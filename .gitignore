@@ -1,0 +1,22 @@
+.env
+.venv/
+.venv-linx/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.sqlite
+
+# Local secrets and OAuth tokens
+backend/credentials.json
+backend/token.pickle
+backend/.env
+
+# Local runtime artifacts
+backend/logs.txt
+backend/security_activity.log
+backend/PyWhatKit_DB.txt
+frontend/PyWhatKit_DB.txt
+PyWhatKit_DB.txt

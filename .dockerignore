@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+*.db
+*.sqlite
+.venv/
+.venv-linux/
+.venv-linx/
+.venvs/
+venv/
+.git/
+.gitignore
+.env
+backend/token.pickle
+backend/credentials.json
+frontend/.streamlit/

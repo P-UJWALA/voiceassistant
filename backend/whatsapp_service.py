@@ -16,4 +16,4 @@ def send_whatsapp_message(phone, message):
         return True
     except Exception as exc:
         log_activity("API_ERROR", f"service=whatsapp_send phone={phone} error={exc}", "ERROR")
-        raise
+        return False

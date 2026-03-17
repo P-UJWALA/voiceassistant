@@ -22,6 +22,40 @@ WAKE_WORDS = (
     "hey assistant",
 )
 
+PIN_PROTECTED_FLOWS = {
+    "send_email",
+    "send_whatsapp",
+    "send_telegram",
+    "send_telegram_default",
+    "delete_email",
+    "reply_email",
+    "broadcast_welcome",
+}
+
+AFFIRMATIVE_WORDS = {
+    "yes",
+    "y",
+    "confirm",
+    "send",
+    "okay",
+    "ok",
+    "haan",
+    "han",
+    "ha",
+    "ji haan",
+}
+
+NEGATIVE_WORDS = {
+    "no",
+    "n",
+    "cancel",
+    "stop",
+    "nahin",
+    "nahi",
+    "na",
+    "mat",
+}
+
 
 def build_message(role: str, text: str, kind: str = "text") -> dict[str, Any]:
     return {
@@ -49,42 +83,57 @@ def is_valid_email(value: str) -> bool:
 def detect_command(message: str) -> str:
     lower = message.lower().strip()
 
-    if any(phrase in lower for phrase in ("hello", "hi", "hey assistant")):
+    if (
+        re.search(r"\bhello\b", lower)
+        or re.search(r"\bhi\b", lower)
+        or "hey assistant" in lower
+        or "namaste" in lower
+    ):
         return "hello"
-    if any(phrase in lower for phrase in ("how many emails", "email count", "count emails", "number of emails")):
+    if any(phrase in lower for phrase in ("how many emails", "email count", "count emails", "number of emails", "kitne email", "email kitne")):
         return "count_email"
-    if any(phrase in lower for phrase in ("latest email", "read latest email", "check latest email")):
+    if any(phrase in lower for phrase in ("latest email", "read latest email", "check latest email", "aakhri email", "last email")):
         return "latest_email"
-    if any(phrase in lower for phrase in ("list emails", "recent emails", "show emails", "read email", "check email")):
+    if any(phrase in lower for phrase in ("list emails", "recent emails", "show emails", "read email", "check email", "emails dikhao", "email dikhao")):
         return "list_emails"
-    if any(phrase in lower for phrase in ("list contacts", "show contacts", "all contacts")):
+    if any(phrase in lower for phrase in ("list contacts", "show contacts", "all contacts", "contacts dikhao", "contact list")):
         return "list_contacts"
-    if lower.startswith("check contact") or "find contact" in lower or "search contact" in lower:
+    if lower.startswith("check contact") or "find contact" in lower or "search contact" in lower or "contact check" in lower:
         return "check_contact"
-    if any(phrase in lower for phrase in ("add contact", "new contact", "save contact")):
+    if any(phrase in lower for phrase in ("add contact", "new contact", "save contact", "contact add")):
         return "add_contact"
-    if any(phrase in lower for phrase in ("send email", "compose email", "compose mail")):
+    if any(phrase in lower for phrase in ("send email", "compose email", "compose mail", "email bhejo", "mail bhejo")):
         return "send_email"
-    if any(phrase in lower for phrase in ("send whatsapp", "whatsapp message")):
+    if any(phrase in lower for phrase in ("send whatsapp", "whatsapp message", "whatsapp bhejo", "whatsapp message bhejo")):
         return "send_whatsapp"
-    if any(phrase in lower for phrase in ("send telegram", "telegram message", "send a message in telegram", "message in telegram")):
+    if any(phrase in lower for phrase in ("send telegram", "telegram message", "send a message in telegram", "message in telegram", "telegram bhejo")):
         return "send_telegram"
-    if any(phrase in lower for phrase in ("delete email", "trash email", "remove email")):
+    if any(phrase in lower for phrase in ("delete email", "trash email", "remove email", "email delete")):
         return "delete_email"
-    if any(phrase in lower for phrase in ("reply email", "reply to email", "reply to")):
+    if any(phrase in lower for phrase in ("reply email", "reply to email", "reply to", "email ka reply", "reply bhejo")):
         return "reply_email"
     if any(phrase in lower for phrase in ("welcome to both", "send welcome message", "send message to both", "send welcome to both")):
         return "broadcast_welcome"
-    if any(phrase in lower for phrase in ("open gmail", "show gmail")):
+    if any(phrase in lower for phrase in ("open gmail", "show gmail", "gmail kholo")):
         return "open_gmail"
-    if "open google" in lower:
+    if "open google" in lower or "google kholo" in lower:
         return "open_google"
-    if any(phrase in lower for phrase in ("what time", "tell time", "current time")):
+    if any(phrase in lower for phrase in ("what time", "tell time", "current time", "samay", "time batao")):
         return "time"
     if any(phrase in lower for phrase in ("sleep", "stop assistant", "quit", "exit")):
         return "sleep"
 
     return "unknown"
+
+
+def is_affirmative(text: str) -> bool:
+    lowered = text.lower().strip()
+    return any(word in lowered for word in AFFIRMATIVE_WORDS)
+
+
+def is_negative(text: str) -> bool:
+    lowered = text.lower().strip()
+    return any(word in lowered for word in NEGATIVE_WORDS)
 
 
 def should_use_default_telegram_target(message: str) -> bool:
@@ -209,6 +258,33 @@ def load_user_voice_pin(user_email: str) -> str:
 class AssistantService:
     def __init__(self, middleware: AgentMiddleware | None = None) -> None:
         self.middleware = middleware or AgentMiddleware()
+
+    def _listen_with_reprompt(
+        self,
+        *,
+        attempts: int,
+        timeout: int,
+        phrase_time_limit: int,
+        retry_prompt: str,
+        final_prompt: str,
+        transcript: list[dict[str, Any]] | None = None,
+    ) -> str | None:
+        for attempt in range(attempts):
+            heard = listen_voice(timeout=timeout, phrase_time_limit=phrase_time_limit)
+            if heard is not None:
+                if transcript is not None:
+                    transcript.append(build_message("user", heard, kind="transcript"))
+                return heard
+
+            if attempt < attempts - 1:
+                voice_speak(retry_prompt)
+                if transcript is not None:
+                    transcript.append(build_message("assistant", retry_prompt))
+
+        voice_speak(final_prompt)
+        if transcript is not None:
+            transcript.append(build_message("assistant", final_prompt))
+        return None
 
     def process_message(
         self,
@@ -366,34 +442,42 @@ class AssistantService:
         }
 
     def process_voice_turn(self, *, user_email: str) -> dict[str, Any]:
-        first_utterance = listen_voice(timeout=8, phrase_time_limit=6)
+        transcript: list[dict[str, Any]] = []
+
+        first_utterance = self._listen_with_reprompt(
+            attempts=3,
+            timeout=8,
+            phrase_time_limit=6,
+            retry_prompt="I could not hear you clearly. Please say your command again.",
+            final_prompt="I still could not understand. Please try again. What do you want to do next?",
+            transcript=transcript,
+        )
         if first_utterance is None:
-            retry_text = "I could not hear you clearly. Please try again. What do you want to do next?"
-            voice_speak(retry_text)
             return {
-                "messages": [build_message("assistant", retry_text)],
+                "messages": transcript,
                 "pending_flow": None,
                 "current_action": "Waiting for command",
             }
-
-        transcript = [build_message("user", first_utterance, kind="transcript")]
 
         wake_detected = any(phrase in first_utterance for phrase in WAKE_WORDS)
         if wake_detected:
             voice_speak("I am listening. What can I do for you?")
             transcript.append(build_message("assistant", "I am listening. What can I do for you?"))
 
-            command = listen_voice(timeout=8, phrase_time_limit=8)
+            command = self._listen_with_reprompt(
+                attempts=3,
+                timeout=8,
+                phrase_time_limit=8,
+                retry_prompt="I could not hear your command clearly. Please say it again.",
+                final_prompt="I still could not catch your command. Please try again. What do you want to do next?",
+                transcript=transcript,
+            )
             if command is None:
-                retry_text = "I could not hear your command clearly. Please say it again. What do you want to do next?"
-                voice_speak(retry_text)
                 return {
-                    "messages": transcript + [build_message("assistant", retry_text)],
+                    "messages": transcript,
                     "pending_flow": None,
                     "current_action": "Waiting for command",
                 }
-
-            transcript.append(build_message("user", command, kind="transcript"))
         else:
             command = first_utterance
             transcript.append(
@@ -407,18 +491,83 @@ class AssistantService:
             return self._run_voice_email_flow(user_email=user_email, transcript=transcript)
 
         response = self.process_message(message=command, user_email=user_email, pending_flow=None)
-        for item in response.get("messages", []):
-            if item.get("role") == "assistant":
-                voice_speak(item.get("text", ""))
-        response["messages"] = transcript + response.get("messages", [])
+        response = self._continue_voice_pending_flow(
+            user_email=user_email,
+            initial_response=response,
+            transcript=transcript,
+        )
+        return response
+
+    def _continue_voice_pending_flow(
+        self,
+        *,
+        user_email: str,
+        initial_response: dict[str, Any],
+        transcript: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        response = initial_response
+        turns = 0
+
+        while True:
+            for item in response.get("messages", []):
+                transcript.append(item)
+                if item.get("role") == "assistant":
+                    voice_speak(item.get("text", ""))
+
+            pending_flow = response.get("pending_flow")
+            if not pending_flow:
+                break
+
+            if pending_flow.get("step") == "pin" and pending_flow.get("type") in PIN_PROTECTED_FLOWS:
+                response = self.verify_email_pin_by_voice(
+                    user_email=user_email,
+                    pending_flow=pending_flow,
+                )
+                continue
+
+            turns += 1
+            if turns > 8:
+                response = {
+                    "messages": [build_message("assistant", "Voice flow timed out. Please start again.")],
+                    "pending_flow": None,
+                    "current_action": "Flow timeout",
+                }
+                continue
+
+            next_message = self._listen_with_reprompt(
+                attempts=3,
+                timeout=8,
+                phrase_time_limit=10,
+                retry_prompt="I could not hear that clearly. Please say it again.",
+                final_prompt="I still could not catch that. Cancelling this voice flow.",
+                transcript=transcript,
+            )
+            if next_message is None:
+                return {
+                    "messages": transcript,
+                    "pending_flow": None,
+                    "current_action": "Flow cancelled",
+                }
+
+            response = self.process_message(
+                message=next_message,
+                user_email=user_email,
+                pending_flow=pending_flow,
+            )
+
+        response["messages"] = transcript
         return response
 
     def verify_email_pin_by_voice(self, *, user_email: str, pending_flow: dict[str, Any] | None) -> dict[str, Any]:
-        if not pending_flow or pending_flow.get("type") != "send_email" or pending_flow.get("step") != "pin":
+        if (
+            not pending_flow
+            or pending_flow.get("step") != "pin"
+            or pending_flow.get("type") not in PIN_PROTECTED_FLOWS
+        ):
             return {
-                "messages": [build_message("assistant", "There is no secure email waiting for voice verification.")],
+                "messages": [build_message("assistant", "There is no sensitive action waiting for voice verification.")],
                 "pending_flow": pending_flow,
-                "current_action": "No secure email pending",
+                "current_action": "No secure action pending",
             }
 
         expected_pin = load_user_voice_pin(user_email)
@@ -452,7 +601,31 @@ class AssistantService:
                 log_activity("FAILED_PIN_ATTEMPT", f"email={user_email} reason=invalid_pin", "WARNING")
                 continue
 
-            data = pending_flow.get("data", {})
+            action_response = self._execute_pin_protected_action(
+                flow_type=pending_flow.get("type", ""),
+                data=pending_flow.get("data", {}),
+                user_email=user_email,
+            )
+            messages.append(build_message("assistant", action_response["message"]))
+            voice_speak(action_response["message"])
+            return {
+                "messages": messages,
+                "pending_flow": None,
+                "current_action": action_response["current_action"],
+                "selected_tool": action_response.get("selected_tool"),
+            }
+
+        log_activity("FAILED_PIN_ATTEMPT", f"email={user_email} reason=max_retries", "WARNING")
+        messages.append(build_message("assistant", "Voice verification failed. The email was not sent."))
+        voice_speak("Voice verification failed. The email was not sent.")
+        return {
+            "messages": messages,
+            "pending_flow": None,
+            "current_action": "Secure email cancelled",
+        }
+
+    def _execute_pin_protected_action(self, *, flow_type: str, data: dict[str, Any], user_email: str) -> dict[str, Any]:
+        if flow_type == "send_email":
             send_email(data["to"], data["subject"], data["body"])
             result = {
                 "success": True,
@@ -471,22 +644,164 @@ class AssistantService:
                 status="success",
             )
             log_activity("EMAIL_SENT", f"email={user_email} to={data['to']} mode=voice_pin")
-            messages.append(build_message("assistant", f"Email sent securely to {data['to']} with subject {data['subject']}"))
-            voice_speak(f"Email sent securely to {data['to']}")
             return {
-                "messages": messages,
-                "pending_flow": None,
+                "message": f"Email sent securely to {data['to']} with subject {data['subject']}",
                 "current_action": "Secure email sent",
                 "selected_tool": "send_email_secure",
             }
 
-        log_activity("FAILED_PIN_ATTEMPT", f"email={user_email} reason=max_retries", "WARNING")
-        messages.append(build_message("assistant", "Voice verification failed. The email was not sent."))
-        voice_speak("Voice verification failed. The email was not sent.")
+        if flow_type == "send_whatsapp":
+            success = send_whatsapp_message(data["phone"], data["message"])
+            if not success:
+                return {
+                    "message": "WhatsApp send failed. Please check browser login and phone format.",
+                    "current_action": "WhatsApp send failed",
+                    "selected_tool": "send_whatsapp",
+                }
+            result = {
+                "success": True,
+                "message": "whatsapp message sent",
+                "contact": data["contact_name"],
+            }
+            log_agent_action(
+                user_email=user_email,
+                user_input=f"send whatsapp to {data['contact_name']}",
+                selected_tool="send_whatsapp",
+                tool_payload={"contact": data["contact_name"], "message": data["message"]},
+                tool_result=result,
+                status="success",
+            )
+            return {
+                "message": f"WhatsApp message sent to {data['contact_name']}.",
+                "current_action": "WhatsApp sent",
+                "selected_tool": "send_whatsapp",
+            }
+
+        if flow_type == "send_telegram":
+            success = send_telegram_message(data["message"], chat_id=data["chat_id"])
+            if not success:
+                return {
+                    "message": "Telegram send failed. Check the bot token and chat ID configuration.",
+                    "current_action": "Telegram send failed",
+                    "selected_tool": "send_telegram",
+                }
+            result = {
+                "success": True,
+                "message": "telegram message sent",
+                "contact": data["contact_name"],
+                "chat_id": data["chat_id"],
+            }
+            log_agent_action(
+                user_email=user_email,
+                user_input=f"send telegram to {data['contact_name']}",
+                selected_tool="send_telegram",
+                tool_payload={
+                    "contact": data["contact_name"],
+                    "message": data["message"],
+                    "chat_id": data["chat_id"],
+                },
+                tool_result=result,
+                status="success",
+            )
+            return {
+                "message": f"Telegram message sent to {data['contact_name']} using chat ID {data['chat_id']}.",
+                "current_action": "Telegram sent",
+                "selected_tool": "send_telegram",
+            }
+
+        if flow_type == "send_telegram_default":
+            success = send_telegram_message(data["message"], chat_id=None)
+            if not success:
+                return {
+                    "message": "Telegram send failed. Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in your environment.",
+                    "current_action": "Telegram send failed",
+                    "selected_tool": "send_telegram_default",
+                }
+            result = {
+                "success": True,
+                "message": "telegram message sent to default chat",
+            }
+            log_agent_action(
+                user_email=user_email,
+                user_input="send a message in telegram",
+                selected_tool="send_telegram_default",
+                tool_payload={"message": data["message"]},
+                tool_result=result,
+                status="success",
+            )
+            return {
+                "message": "Telegram message sent to the saved bot chat.",
+                "current_action": "Telegram sent",
+                "selected_tool": "send_telegram_default",
+            }
+
+        if flow_type == "delete_email":
+            response = self.middleware.execute(f"delete email subject: {data['subject']}", user_email=user_email)
+            return {
+                "message": summarize_tool_response(response),
+                "current_action": "Email deleted",
+                "selected_tool": "delete_email_by_subject",
+            }
+
+        if flow_type == "reply_email":
+            response = self.middleware.execute(
+                f"reply email subject={data['subject']}; body={data['body']}",
+                user_email=user_email,
+            )
+            return {
+                "message": summarize_tool_response(response),
+                "current_action": "Reply sent",
+                "selected_tool": "reply_email",
+            }
+
+        if flow_type == "broadcast_welcome":
+            contact = find_contact(data["contact_name"])
+            if not contact:
+                return {
+                    "message": f"Contact {data['contact_name']} was not found.",
+                    "current_action": "Broadcast failed",
+                    "selected_tool": "broadcast_welcome",
+                }
+
+            welcome_message = "Welcome to Voice Assistant. This is a confirmation note from the assistant."
+            whatsapp_ok = bool(contact.get("phone"))
+            if whatsapp_ok:
+                whatsapp_ok = send_whatsapp_message(contact["phone"], welcome_message)
+            telegram_ok = send_telegram_message(welcome_message, chat_id=contact.get("telegram", ""))
+            result = {
+                "success": whatsapp_ok or telegram_ok,
+                "whatsapp": whatsapp_ok,
+                "telegram": telegram_ok,
+                "contact": data["contact_name"],
+            }
+            log_agent_action(
+                user_email=user_email,
+                user_input=f"send welcome to both {data['contact_name']}",
+                selected_tool="broadcast_welcome",
+                tool_payload={"contact": data["contact_name"]},
+                tool_result=result,
+                status="success" if result["success"] else "failed",
+            )
+
+            if whatsapp_ok and telegram_ok:
+                text = f"Welcome message sent to WhatsApp and Telegram for {data['contact_name']}."
+            elif whatsapp_ok:
+                text = f"WhatsApp sent for {data['contact_name']}, but Telegram failed."
+            elif telegram_ok:
+                text = f"Telegram sent for {data['contact_name']}, but the WhatsApp number is missing."
+            else:
+                text = "Failed to send the welcome message on both platforms."
+
+            return {
+                "message": text,
+                "current_action": "Broadcast complete",
+                "selected_tool": "broadcast_welcome",
+            }
+
         return {
-            "messages": messages,
-            "pending_flow": None,
-            "current_action": "Secure email cancelled",
+            "message": "Unsupported secure action.",
+            "current_action": "Secure action failed",
+            "selected_tool": "unknown",
         }
 
     def _continue_flow(self, message: str, user_email: str, pending_flow: dict[str, Any]) -> dict[str, Any]:
@@ -565,8 +880,7 @@ class AssistantService:
                     "current_action": "Awaiting send confirmation",
                 }
             if step == "confirm":
-                decision = message.lower().strip()
-                if decision not in {"yes", "y", "confirm", "send"}:
+                if is_negative(message) or not is_affirmative(message):
                     return {
                         "messages": [build_message("assistant", "Email cancelled.")],
                         "pending_flow": None,
@@ -594,25 +908,18 @@ class AssistantService:
                         "pending_flow": None,
                         "current_action": "WhatsApp send failed",
                     }
-                send_whatsapp_message(contact["phone"], message)
-                result = {
-                    "success": True,
-                    "message": "whatsapp message sent",
-                    "contact": data["contact_name"],
-                }
-                log_agent_action(
-                    user_email=user_email,
-                    user_input=f"send whatsapp to {data['contact_name']}",
-                    selected_tool="send_whatsapp",
-                    tool_payload={"contact": data["contact_name"], "message": message},
-                    tool_result=result,
-                    status="success",
-                )
                 return {
-                    "messages": [build_message("assistant", f"WhatsApp message sent to {data['contact_name']}.")],
-                    "pending_flow": None,
-                    "current_action": "WhatsApp sent",
-                    "selected_tool": "send_whatsapp",
+                    "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to send this WhatsApp message.")],
+                    "pending_flow": {
+                        "type": flow_type,
+                        "step": "pin",
+                        "data": {
+                            "contact_name": data["contact_name"],
+                            "phone": contact["phone"],
+                            "message": message.strip(),
+                        },
+                    },
+                    "current_action": "Awaiting voice PIN verification",
                 }
 
         if flow_type == "send_telegram":
@@ -658,7 +965,7 @@ class AssistantService:
                 decision = message.strip()
                 configured_chat_id = str(data.get("chat_id", "")).strip()
 
-                if decision.lower() in {"yes", "y", "use saved", "use it"}:
+                if is_affirmative(decision) or decision.lower() in {"use saved", "use it"}:
                     final_chat_id = configured_chat_id
                 else:
                     final_chat_id = decision
@@ -678,33 +985,18 @@ class AssistantService:
                         "current_action": "Awaiting valid Telegram chat ID",
                     }
 
-                success = send_telegram_message(data.get("message", ""), chat_id=final_chat_id)
-                if not success:
-                    return {
-                        "messages": [build_message("assistant", "Telegram send failed. Check the bot token and chat ID configuration.")],
-                        "pending_flow": None,
-                        "current_action": "Telegram send failed",
-                    }
-
-                result = {
-                    "success": True,
-                    "message": "telegram message sent",
-                    "contact": data["contact_name"],
-                    "chat_id": final_chat_id,
-                }
-                log_agent_action(
-                    user_email=user_email,
-                    user_input=f"send telegram to {data['contact_name']}",
-                    selected_tool="send_telegram",
-                    tool_payload={"contact": data["contact_name"], "message": data.get("message", ""), "chat_id": final_chat_id},
-                    tool_result=result,
-                    status="success",
-                )
                 return {
-                    "messages": [build_message("assistant", f"Telegram message sent to {data['contact_name']} using chat ID {final_chat_id}.")],
-                    "pending_flow": None,
-                    "current_action": "Telegram sent",
-                    "selected_tool": "send_telegram",
+                    "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to send this Telegram message.")],
+                    "pending_flow": {
+                        "type": flow_type,
+                        "step": "pin",
+                        "data": {
+                            "contact_name": data["contact_name"],
+                            "message": data.get("message", ""),
+                            "chat_id": final_chat_id,
+                        },
+                    },
+                    "current_action": "Awaiting voice PIN verification",
                 }
 
         if flow_type == "send_telegram_default" and step == "message":
@@ -716,40 +1008,25 @@ class AssistantService:
                     "current_action": "Preparing Telegram message",
                 }
 
-            success = send_telegram_message(telegram_message, chat_id=None)
-            if not success:
-                return {
-                    "messages": [build_message("assistant", "Telegram send failed. Check TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in your environment.")],
-                    "pending_flow": None,
-                    "current_action": "Telegram send failed",
-                }
-
-            result = {
-                "success": True,
-                "message": "telegram message sent to default chat",
-            }
-            log_agent_action(
-                user_email=user_email,
-                user_input="send a message in telegram",
-                selected_tool="send_telegram_default",
-                tool_payload={"message": telegram_message},
-                tool_result=result,
-                status="success",
-            )
             return {
-                "messages": [build_message("assistant", "Telegram message sent to the saved bot chat.")],
-                "pending_flow": None,
-                "current_action": "Telegram sent",
-                "selected_tool": "send_telegram_default",
+                "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to send this Telegram message.")],
+                "pending_flow": {
+                    "type": flow_type,
+                    "step": "pin",
+                    "data": {"message": telegram_message},
+                },
+                "current_action": "Awaiting voice PIN verification",
             }
 
         if flow_type == "delete_email" and step == "subject":
-            response = self.middleware.execute(f"delete email subject: {message}", user_email=user_email)
             return {
-                "messages": [build_message("assistant", summarize_tool_response(response))],
-                "pending_flow": None,
-                "current_action": "Email deleted",
-                "selected_tool": "delete_email_by_subject",
+                "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to delete this email.")],
+                "pending_flow": {
+                    "type": flow_type,
+                    "step": "pin",
+                    "data": {"subject": message.strip()},
+                },
+                "current_action": "Awaiting voice PIN verification",
             }
 
         if flow_type == "reply_email":
@@ -761,60 +1038,36 @@ class AssistantService:
                     "current_action": "Writing reply",
                 }
             if step == "body":
-                subject = data.get("subject", "")
-                response = self.middleware.execute(
-                    f"reply email subject={subject}; body={message}",
-                    user_email=user_email,
-                )
                 return {
-                    "messages": [build_message("assistant", summarize_tool_response(response))],
-                    "pending_flow": None,
-                    "current_action": "Reply sent",
-                    "selected_tool": "reply_email",
+                    "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to send this reply.")],
+                    "pending_flow": {
+                        "type": flow_type,
+                        "step": "pin",
+                        "data": {
+                            "subject": data.get("subject", ""),
+                            "body": message,
+                        },
+                    },
+                    "current_action": "Awaiting voice PIN verification",
                 }
 
         if flow_type == "broadcast_welcome" and step == "contact":
-            contact = find_contact(message.strip())
+            contact_name = message.strip()
+            contact = find_contact(contact_name)
             if not contact:
                 return {
-                    "messages": [build_message("assistant", f"Contact {message.strip()} was not found.")],
+                    "messages": [build_message("assistant", f"Contact {contact_name} was not found.")],
                     "pending_flow": None,
                     "current_action": "Broadcast failed",
                 }
-            welcome_message = (
-                "Welcome to Voice Assistant. This is a confirmation note from the assistant."
-            )
-            whatsapp_ok = bool(contact.get("phone"))
-            if whatsapp_ok:
-                send_whatsapp_message(contact["phone"], welcome_message)
-            telegram_ok = send_telegram_message(welcome_message, chat_id=contact.get("telegram", ""))
-            result = {
-                "success": whatsapp_ok or telegram_ok,
-                "whatsapp": whatsapp_ok,
-                "telegram": telegram_ok,
-                "contact": message.strip(),
-            }
-            log_agent_action(
-                user_email=user_email,
-                user_input=f"send welcome to both {message.strip()}",
-                selected_tool="broadcast_welcome",
-                tool_payload={"contact": message.strip()},
-                tool_result=result,
-                status="success" if result["success"] else "failed",
-            )
-            if whatsapp_ok and telegram_ok:
-                text = f"Welcome message sent to WhatsApp and Telegram for {message.strip()}."
-            elif whatsapp_ok:
-                text = f"WhatsApp sent for {message.strip()}, but Telegram failed."
-            elif telegram_ok:
-                text = f"Telegram sent for {message.strip()}, but the WhatsApp number is missing."
-            else:
-                text = "Failed to send the welcome message on both platforms."
             return {
-                "messages": [build_message("assistant", text)],
-                "pending_flow": None,
-                "current_action": "Broadcast complete",
-                "selected_tool": "broadcast_welcome",
+                "messages": [build_message("assistant", "Click Verify by Voice in the sidebar and say your 4 digit PIN to send this welcome broadcast.")],
+                "pending_flow": {
+                    "type": flow_type,
+                    "step": "pin",
+                    "data": {"contact_name": contact_name},
+                },
+                "current_action": "Awaiting voice PIN verification",
             }
 
         return {
@@ -828,14 +1081,26 @@ class AssistantService:
             voice_speak(text)
             transcript.append(build_message("assistant", text))
 
-        def hear(prompt_timeout: int = 8, prompt_limit: int = 8) -> str | None:
-            heard = listen_voice(timeout=prompt_timeout, phrase_time_limit=prompt_limit)
-            if heard is not None:
-                transcript.append(build_message("user", heard, kind="transcript"))
-            return heard
+        def hear(
+            prompt_timeout: int = 8,
+            prompt_limit: int = 8,
+            retries: int = 1,
+            retry_prompt: str | None = None,
+        ) -> str | None:
+            for attempt in range(retries):
+                heard = listen_voice(timeout=prompt_timeout, phrase_time_limit=prompt_limit)
+                if heard is not None:
+                    transcript.append(build_message("user", heard, kind="transcript"))
+                    return heard
+                if attempt < retries - 1 and retry_prompt:
+                    say(retry_prompt)
+            return None
 
         say("Who should I send the email to? Say the email address clearly.")
-        recipient_raw = hear()
+        recipient_raw = hear(
+            retries=3,
+            retry_prompt="I could not hear the recipient. Please say the email address again.",
+        )
         if recipient_raw is None:
             say("I did not hear the recipient. Cancelling secure email.")
             return {
@@ -860,8 +1125,13 @@ class AssistantService:
         body = hear(prompt_timeout=10, prompt_limit=12) or "Empty message"
 
         say(f"You want to send an email to {recipient} with subject {subject}. Say yes to continue or no to cancel.")
-        confirm = hear(prompt_timeout=6, prompt_limit=4)
-        if confirm is None or not any(word in confirm for word in ("yes", "send", "confirm", "okay", "ok")):
+        confirm = hear(
+            prompt_timeout=6,
+            prompt_limit=4,
+            retries=2,
+            retry_prompt="I could not catch that. Please say yes to continue or no to cancel.",
+        )
+        if confirm is None or is_negative(confirm) or not is_affirmative(confirm):
             say("Email cancelled.")
             return {
                 "messages": transcript,

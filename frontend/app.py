@@ -477,11 +477,7 @@ def render_assistant_page() -> tuple[bool, bool]:
         run_voice = st.button("🎙 Start Voice Input", use_container_width=True)
     with ctrl_col2:
         verify_pin_now = False
-        pin_pending = (
-            pending_flow
-            and pending_flow.get("type") == "send_email"
-            and pending_flow.get("step") == "pin"
-        )
+        pin_pending = pending_flow and pending_flow.get("step") == "pin"
         if pin_pending:
             verify_pin_now = st.button("🔑 Verify Voice PIN", use_container_width=True)
     with ctrl_col3:

@@ -34,7 +34,12 @@ def send_telegram_message(message, chat_id=None):
         "text": message,
     }
 
-    response = requests.post(url, data=payload, timeout=20)
+    try:
+        response = requests.post(url, data=payload, timeout=20)
+    except requests.RequestException as exc:
+        print(f"Telegram request failed: {exc}")
+        log_activity("API_ERROR", f"service=telegram_send reason=request_error error={exc}", "ERROR")
+        return False
 
     if not response.ok:
         print(f"Telegram error: {response.text}")
